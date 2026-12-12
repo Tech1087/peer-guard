@@ -46,12 +46,15 @@ desktop dashboard.
 11. [Troubleshooting](#troubleshooting)
 12. [Security notes](#security-notes)
 13. [Background and credits](#background-and-credits)
+14. [Support](#support)
 
 ---
 
 ## How it works
 
-A systemd timer runs one **pass** every 5 minutes. A pass is short (a second or
+A systemd timer runs one **pass** every 5 minutes. The installer enables it, so
+it starts with the system: the first pass runs 3 minutes after every boot or
+restart (time for your nodes to come up), then every 5 minutes. A pass is short (a second or
 two) and does this, for each node in `/etc/peer-guard/peer-guard.conf`:
 
 1. **Reads the node over RPC**: `getnetworkinfo`, `getblockcount`,
@@ -308,7 +311,7 @@ It walks through these steps and tells you what it did at each one:
    privileges, write access only to `/var/lib/peer-guard`).
 8. **Installs the dashboard**, if you asked for it.
 9. **Shows a trial pass** (what it would ban right now; nothing is changed),
-   then asks to start.
+   then asks to start. Started, it also starts on every boot from then on.
 10. **Cleans up**: its temporary folder, and the installer file itself (the
     same script stays at `/opt/peer-guard/install.sh`; `--keep-installer`
     keeps the downloaded file).
@@ -510,7 +513,7 @@ done: 2 banned, 0 put back, 1 dropped, 0 expired, 14 active
 | `/var/lib/peer-guard/record.json` | active bans, repeat offenders, allow list, decisions |
 | `/var/lib/peer-guard/state.json` | tracking between passes (log positions, churn, stuck peers) |
 | `/var/lib/peer-guard/report.json` | what `status` and the dashboard read (readable by everyone on the machine) |
-| `/etc/systemd/system/peer-guard.service`, `.timer` | the service and its 5-minute timer |
+| `/etc/systemd/system/peer-guard.service`, `.timer` | the service and its 5-minute timer (enabled, so it starts with the system) |
 | `/usr/local/sbin/peer-guard-fw` | the root firewall helper (firewall part only) |
 | `/etc/sudoers.d/peer-guard` | lets peer-guard's account run that helper, nothing else (firewall part only) |
 | `/usr/share/applications/peer-guard.desktop`, icon, polkit policy | the dashboard's menu entry and password prompt (dashboard only) |
@@ -608,6 +611,17 @@ can't ask; use the terminal commands instead.
   since; keeping them watched costs nothing.
 - peer-guard started as part of a home solo-mining setup running Bitcoin Core
   and Bitcoin Cash Node side by side, and was split out to stand on its own.
+
+## Support
+
+peer-guard is free and always will be. If it keeps your node cleaner and you'd
+like to support its development, donations in bitcoin are welcome:
+
+**BTC:** `bc1q8t24zyc6rxspszjxnkkez80r5w4mztxhx49m9tvdglzfhejg69rsn4c4qe`
+
+Bug reports, test results from systems other than Ubuntu 24.04, and pull
+requests help just as much: please open an
+[issue](https://github.com/Tech1087/peer-guard/issues).
 
 ## Development
 
