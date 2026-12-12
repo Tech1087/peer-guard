@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=peer-guard
+GenericName=Bitcoin node peer guard
+Comment=See and manage the peers peer-guard bans on your Bitcoin nodes
+Exec=/opt/peer-guard/src/peer-guard-dash.py
+Icon=peer-guard
+Terminal=false
+Categories=Network;System;Monitor;
+Keywords=bitcoin;bch;node;peers;ban;firewall;
+StartupNotify=true

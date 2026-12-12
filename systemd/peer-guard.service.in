@@ -1,0 +1,13 @@
+[Unit]
+Description=peer-guard: ban misbehaving peers on Bitcoin Core / Bitcoin Cash Node
+Documentation=file:///opt/peer-guard/README.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+ExecStart=/usr/bin/python3 -I /opt/peer-guard/src/peer-guard.py run
+Nice=10
+TimeoutStartSec=10min
+UMask=0027
+@HARDENING@

@@ -1,0 +1,12 @@
+[Unit]
+Description=peer-guard: check the Bitcoin nodes' peers every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=20s
+RandomizedDelaySec=15s
+Unit=peer-guard.service
+
+[Install]
+WantedBy=timers.target

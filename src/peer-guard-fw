@@ -1,0 +1,198 @@
+#!/usr/bin/python3 -I
+"""peer-guard-fw: the only thing peer-guard may run as root.
+
+It adds or removes one kind of ufw rule: "deny tcp from NETWORK to any port
+NODE_PORT", tagged with the comment "peer-guard". peer-guard runs it through
+sudo (/etc/sudoers.d/peer-guard allows exactly this file, nothing else).
+It checks every argument itself, so a caller can't use it for anything else.
+
+  peer-guard-fw list                 the blocks it made: "NET PORT" lines
+  peer-guard-fw add NET PORT         block NET on PORT (tcp), as the top rule
+  peer-guard-fw remove NET PORT      stop blocking it
+  peer-guard-fw clear                remove every peer-guard block
+  peer-guard-fw floods SECONDS       addresses ufw's rate limit stopped on the
+                                     node ports lately: "ADDR PORT COUNT" lines
+
+Limits (in /etc/peer-guard/firewall.conf, root-owned): only the node ports
+listed there, at most max_rules blocks, public networks only (IPv4 /16 to
+/32, IPv6 /32 to /128; IPv6 only when ufw has IPV6=yes).
+"""
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+
+UFW = "/usr/sbin/ufw"
+CONF = "/etc/peer-guard/firewall.conf"
+UFW_DEFAULTS = "/etc/default/ufw"
+JOURNALCTL = "/usr/bin/journalctl"
+TAG = "peer-guard"
+HARD_MAX = 512
+LINE = re.compile(r"^(?:\[\s*(\d+)\]\s+)?(\d+)/tcp(?: \(v6\))?\s+DENY(?: IN)?\s+([0-9a-fA-F:.]+(?:/\d+)?)\s+#\s*" + TAG + r"\b")
+FLOOD = re.compile(r"\[UFW LIMIT BLOCK\].*?\bSRC=(\S+).*?\bDPT=(\d+)")
+
+
+def die(msg, code=2):
+    print(f"peer-guard-fw: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def ufw(*args):
+    return subprocess.run([UFW, *args], capture_output=True, text=True, timeout=120,
+                          env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+
+
+def settings():
+    ports, max_rules = set(), 64
+    try:
+        with open(CONF) as f:
+            for line in f:
+                k, _, v = line.partition("=")
+                k, v = k.strip(), v.strip()
+                if k == "ports":
+                    ports = {int(x) for x in re.split(r"[\s,]+", v) if x.isdigit() and 0 < int(x) < 65536}
+                elif k == "max_rules" and v.isdigit():
+                    max_rules = min(int(v), HARD_MAX)
+    except OSError:
+        pass
+    return ports, max_rules
+
+
+def ipv6_on():
+    try:
+        with open(UFW_DEFAULTS) as f:
+            return any(re.match(r"^\s*IPV6\s*=\s*yes\s*$", l, re.I) for l in f)
+    except OSError:
+        return False
+
+
+def check_net(s):
+    try:
+        n = ipaddress.ip_network(s, strict=True)
+    except ValueError:
+        die(f"not a network address: {s!r}")
+    lo = 16 if n.version == 4 else 32
+    if not lo <= n.prefixlen <= n.max_prefixlen:
+        die(f"{n}: only /{lo} to /{n.max_prefixlen}")
+    if not (n.network_address.is_global and n.broadcast_address.is_global) or n.is_multicast:
+        die(f"{n}: not a public range")
+    if n.version == 6 and not ipv6_on():
+        die("IPv6 is off in ufw (IPV6=no in /etc/default/ufw)", 6)
+    return n
+
+
+def check_port(s, ports):
+    if not s.isdigit() or int(s) not in ports:
+        die(f"port {s!r} is not one of the node ports in {CONF}")
+    return int(s)
+
+
+def status(numbered=False):
+    out = ufw("status", "numbered") if numbered else ufw("status")
+    if out.returncode != 0 or not out.stdout.startswith("Status: active"):
+        die("ufw isn't active", 3)
+    return out.stdout
+
+
+def listed():
+    rules = set()
+    for line in status().splitlines():
+        m = LINE.match(line.strip())
+        if m:
+            net = ipaddress.ip_network(m.group(3) if "/" in m.group(3) else
+                                       (m.group(3) + ("/32" if ":" not in m.group(3) else "/128")), strict=False)
+            rules.add((str(net), int(m.group(2))))
+    return rules
+
+
+def first_v6_position():
+    for line in status(numbered=True).splitlines():
+        m = re.match(r"^\[\s*(\d+)\]\s+.*\(v6\)", line.strip())
+        if m:
+            return m.group(1)
+    return None
+
+
+def add(n, port):
+    spec = ["proto", "tcp", "from", str(n), "to", "any", "port", str(port), "comment", f"{TAG} ban"]
+    if n.version == 4:
+        out = ufw("insert", "1", "deny", *spec)
+        if out.returncode != 0 and "position" in (out.stderr + out.stdout).lower():
+            out = ufw("deny", *spec)          # no rules yet: nothing to go before
+    else:
+        pos = first_v6_position()             # ufw keeps IPv6 rules after the IPv4 ones
+        out = ufw("insert", pos, "deny", *spec) if pos else ufw("deny", *spec)
+    return out
+
+
+def remove(n, port):
+    out = ufw("delete", "deny", "proto", "tcp", "from", str(n), "to", "any", "port", str(port), "comment", f"{TAG} ban")
+    if out.returncode != 0:
+        out = ufw("delete", "deny", "proto", "tcp", "from", str(n), "to", "any", "port", str(port))
+    return out
+
+
+def floods(seconds, ports):
+    if not 1 <= seconds <= 86400:
+        die("SECONDS must be 1 to 86400")
+    out = subprocess.run([JOURNALCTL, "-k", "-q", "--no-pager", "-o", "cat", f"--since=-{seconds}s"],
+                         capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    counts = {}
+    for line in out.stdout.splitlines():
+        m = FLOOD.search(line)
+        if m and int(m.group(2)) in ports:
+            try:
+                ip = ipaddress.ip_address(m.group(1))
+            except ValueError:
+                continue
+            k = (str(ip), int(m.group(2)))
+            counts[k] = counts.get(k, 0) + 1
+    for (ip, port), c in sorted(counts.items()):
+        print(ip, port, c)
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        die("must run as root (peer-guard calls it through sudo)")
+    ports, max_rules = settings()
+    if argv == ["list"]:
+        for net, port in sorted(listed()):
+            print(net, port)
+        return 0
+    if argv == ["clear"]:
+        n = 0
+        for net, port in sorted(listed()):
+            if remove(ipaddress.ip_network(net), port).returncode == 0:
+                n += 1
+        print(f"removed {n} peer-guard firewall rules")
+        return 0
+    if len(argv) == 2 and argv[0] == "floods" and argv[1].isdigit():
+        floods(int(argv[1]), ports)
+        return 0
+    if len(argv) != 3 or argv[0] not in ("add", "remove"):
+        die("usage: peer-guard-fw list | add NET PORT | remove NET PORT | clear | floods SECONDS")
+    port = check_port(argv[2], ports)
+    if argv[0] == "remove":
+        try:
+            n = ipaddress.ip_network(argv[1], strict=True)
+        except ValueError:
+            die(f"not a network address: {argv[1]!r}")
+        if (str(n), port) not in listed():
+            return 0
+        out = remove(n, port)
+    else:
+        n = check_net(argv[1])
+        have = listed()
+        if (str(n), port) in have:
+            return 0
+        if len(have) >= max_rules:
+            die(f"already {len(have)} peer-guard rules (max_rules = {max_rules} in {CONF})", 4)
+        out = add(n, port)
+    if out.returncode != 0:
+        die((out.stderr or out.stdout).strip() or "ufw failed", 5)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
